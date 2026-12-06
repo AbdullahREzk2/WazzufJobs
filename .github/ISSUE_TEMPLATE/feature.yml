@@ -1,0 +1,67 @@
+name: Feature or task
+description: A unit of planned work (feature, test, docs, CI or chore)
+title: "[I-xx] "
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: Why this work is needed, in one or two sentences.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: What is included.
+    validations:
+      required: true
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Out of scope
+      description: What is explicitly not included, and where it is tracked.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Observable conditions that must hold when the issue is closed.
+    validations:
+      required: true
+  - type: textarea
+    id: tests
+    attributes:
+      label: Tests required
+      description: Tests that ship in the same PR. Security protections need tests that fail if the protection is removed.
+    validations:
+      required: true
+  - type: textarea
+    id: references
+    attributes:
+      label: Decisions/References
+      description: Decision ids and document sections (file + §).
+    validations:
+      required: true
+  - type: textarea
+    id: depends-on
+    attributes:
+      label: Depends on
+      description: Issues that must be merged first, or "None".
+    validations:
+      required: true
+  - type: textarea
+    id: open-questions
+    attributes:
+      label: Open questions
+      description: Anything unclear in the approved documents. Do not invent protocol details.
+    validations:
+      required: false
+  - type: checkboxes
+    id: global-rule
+    attributes:
+      label: Global rule
+      options:
+        - label: Tests ship in the same PR; no disabled, skipped or deleted tests; tests use disposable local databases only.
+          required: true
