@@ -59,7 +59,8 @@ export class LandingComponent implements AfterViewInit, OnDestroy {
   constructor(private router: Router) {}
 
   ngAfterViewInit() {
-    this.initThreeJS();
+    // Without WebGL (unsupported or disabled) the page stays usable, without the 3D background.
+    if (!this.initThreeJS()) return;
     this.createParticles();
     this.createFloatingCards();
     this.animate();
@@ -68,8 +69,9 @@ export class LandingComponent implements AfterViewInit, OnDestroy {
   }
 
   ngOnDestroy() {
-    cancelAnimationFrame(this.animationId);
-    this.renderer.dispose();
+    // Tear down only what ngAfterViewInit actually created.
+    if (this.animationId !== undefined) cancelAnimationFrame(this.animationId);
+    this.renderer?.dispose();
     window.removeEventListener('mousemove', this.onMouseMove);
     window.removeEventListener('resize', this.onResize);
   }
@@ -80,17 +82,22 @@ export class LandingComponent implements AfterViewInit, OnDestroy {
 
   // ── Three.js setup ──────────────────────────────────
 
-  private initThreeJS() {
+  /** Returns false when no WebGL context can be created. */
+  private initThreeJS(): boolean {
     const canvas = this.canvasRef.nativeElement;
     const w = window.innerWidth;
     const h = window.innerHeight;
 
     // renderer
-    this.renderer = new THREE.WebGLRenderer({
-      canvas,
-      antialias: true,
-      alpha: true
-    });
+    try {
+      this.renderer = new THREE.WebGLRenderer({
+        canvas,
+        antialias: true,
+        alpha: true
+      });
+    } catch {
+      return false;
+    }
     this.renderer.setSize(w, h);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setClearColor(0x000000, 0);
@@ -114,6 +121,7 @@ export class LandingComponent implements AfterViewInit, OnDestroy {
     const light2 = new THREE.PointLight(0x7c3aed, 2, 20);
     light2.position.set(-5, -5, -5);
     this.scene.add(light2);
+    return true;
   }
 
   private createParticles() {
