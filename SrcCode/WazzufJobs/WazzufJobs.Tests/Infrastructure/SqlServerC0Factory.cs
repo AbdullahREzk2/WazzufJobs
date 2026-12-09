@@ -12,6 +12,7 @@ namespace WazzufJobs.Tests.Infrastructure;
 /// data and the audit trigger) and dropped on dispose; the drop is refused for any database without that prefix.
 /// No other database is touched.
 /// Connection: env WAZZUF_TEST_SQLSERVER or "Server=.;Trusted_Connection=True;TrustServerCertificate=True".
+/// Unreachable server: the relational tests are skipped, or fail when WAZZUF_TEST_REQUIRE_SQLSERVER=1 (CI).
 /// </summary>
 public class SqlServerApiFactory : ApiFactory
 {
@@ -33,7 +34,11 @@ public class SqlServerApiFactory : ApiFactory
         _connectionString = builder.ConnectionString;
 
         if (!SqlServerFactAttribute.IsAvailable)
+        {
+            if (SqlServerTestEnvironment.Required)
+                throw SqlServerTestEnvironment.Unreachable(); // CI: fail, never skip
             return; // tests using this factory are skipped
+        }
 
         // schema + HasData seed (roles, role permissions, categories, platform state) before the host starts
         using var context = new ApplicationDBContext(Options());
@@ -68,38 +73,59 @@ public class SqlServerC0Factory : SqlServerApiFactory
     protected override string DatabasePrefix => "WazzufJobs_C0Test_";
 }
 
-/// <summary>A fact that is skipped (not failed) when no local SQL Server is reachable.</summary>
+/// <summary>
+/// Decides whether relational tests may be skipped. By default an unreachable SQL Server skips them (local runs without
+/// a server). With env <see cref="RequireVariable"/>=1 (set in CI) they are NOT skipped: they run and fail, and the
+/// SQL Server test hosts throw <see cref="Unreachable"/>, so a missing server can never produce a green run.
+/// </summary>
+public static class SqlServerTestEnvironment
+{
+    public const string RequireVariable = "WAZZUF_TEST_REQUIRE_SQLSERVER";
+
+    public const string SkipReason = "Local SQL Server not reachable (set WAZZUF_TEST_SQLSERVER to run relational tests).";
+
+    /// <summary>True when <see cref="RequireVariable"/> is "1" or "true" (case-insensitive).</summary>
+    public static bool Required => IsRequired(Environment.GetEnvironmentVariable(RequireVariable));
+
+    public static bool IsRequired(string? value) =>
+        value?.Trim() is { } v && (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The skip reason for a relational test, or null when it must run.</summary>
+    public static string? SkipReasonFor(bool available, bool required) => available || required ? null : SkipReason;
+
+    public static InvalidOperationException Unreachable() =>
+        new($"{RequireVariable} is set but SQL Server is not reachable via WAZZUF_TEST_SQLSERVER: {SqlServerFactAttribute.UnavailableReason}");
+}
+
+/// <summary>A fact that is skipped (not failed) when no local SQL Server is reachable, unless SQL Server is required.</summary>
 public sealed class SqlServerFactAttribute : FactAttribute
 {
-    public static bool IsAvailable => Available.Value;
+    public static bool IsAvailable => Available.Value is null;
 
-    private static readonly Lazy<bool> Available = new(() =>
+    /// <summary>Why the connection attempt failed (null when SQL Server is reachable).</summary>
+    public static string? UnavailableReason => Available.Value;
+
+    private static readonly Lazy<string?> Available = new(() =>
     {
         try
         {
             using var connection = new SqlConnection(SqlServerApiFactory.ServerConnection);
             connection.Open();
-            return true;
+            return null;
         }
-        catch
+        catch (Exception ex)
         {
-            return false;
+            return ex.Message;
         }
     });
 
-    public SqlServerFactAttribute()
-    {
-        if (!Available.Value)
-            Skip = "Local SQL Server not reachable (set WAZZUF_TEST_SQLSERVER to run relational tests).";
-    }
+    public SqlServerFactAttribute() =>
+        Skip = SqlServerTestEnvironment.SkipReasonFor(IsAvailable, SqlServerTestEnvironment.Required);
 }
 
-/// <summary>A theory that is skipped (not failed) when no local SQL Server is reachable.</summary>
+/// <summary>A theory that is skipped (not failed) when no local SQL Server is reachable, unless SQL Server is required.</summary>
 public sealed class SqlServerTheoryAttribute : TheoryAttribute
 {
-    public SqlServerTheoryAttribute()
-    {
-        if (!SqlServerFactAttribute.IsAvailable)
-            Skip = "Local SQL Server not reachable (set WAZZUF_TEST_SQLSERVER to run relational tests).";
-    }
+    public SqlServerTheoryAttribute() =>
+        Skip = SqlServerTestEnvironment.SkipReasonFor(SqlServerFactAttribute.IsAvailable, SqlServerTestEnvironment.Required);
 }
