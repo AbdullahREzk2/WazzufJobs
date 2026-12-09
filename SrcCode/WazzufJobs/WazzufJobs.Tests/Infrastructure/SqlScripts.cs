@@ -96,6 +96,8 @@ public sealed class ThrowawayDatabase : IAsyncDisposable
 
     public static async Task<ThrowawayDatabase> CreateAsync()
     {
+        if (!SqlServerFactAttribute.IsAvailable)
+            throw SqlServerTestEnvironment.Unreachable(); // only reached when SQL Server is required (CI)
         var db = new ThrowawayDatabase();
         await ExecuteOnServerAsync($"CREATE DATABASE [{db.Name}]");
         return db;
