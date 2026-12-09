@@ -36,6 +36,7 @@ jobs:
           persist-credentials: false
 
       - name: Start SQL Server (throwaway, per-run SA password)
+        if: false # TEMPORARY negative run (#2): no SQL Server
         run: |
           # Generated in this run only, never stored: upper + lower + digit + symbol satisfies the SA password policy.
           MSSQL_SA_PASSWORD="Wj1!$(openssl rand -hex 24)"
@@ -60,6 +61,7 @@ jobs:
         run: dotnet build "$SOLUTION" -c Release --no-restore
 
       - name: Wait for SQL Server to be healthy
+        if: false # TEMPORARY negative run (#2): no SQL Server
         run: |
           for i in $(seq 1 60); do
             status=$(docker inspect --format '{{.State.Health.Status}}' mssql)
