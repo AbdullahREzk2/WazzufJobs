@@ -1,0 +1,62 @@
+name: Bug report
+description: Something does not behave as documented
+title: "[bug] "
+labels: ["type:fix"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste secrets, tokens, passwords, connection strings or personal data.
+        Report suspected security vulnerabilities privately to the owner, not in a public issue.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What is wrong, in one or two sentences.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Exact requests, pages or commands. Use synthetic data only.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+      description: Include the document or decision that defines it, if any.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: Status codes, error codes, log lines (redacted).
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Environment
+      options:
+        - Local development
+        - CI
+        - Production
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit or branch
+      placeholder: e.g. phase/02-domain-identity @ 7588160
+    validations:
+      required: false
+  - type: textarea
+    id: tests
+    attributes:
+      label: Tests required
+      description: The regression test that will prove the fix.
+    validations:
+      required: false
