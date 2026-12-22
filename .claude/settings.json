@@ -8,6 +8,7 @@
       "Bash(gh pr review * -a*)",
       "Bash(gh pr review -a*)",
       "Bash(gh api *pulls/*/merge*)",
+      "Bash(gh api graphql *mergePullRequest*)",
       "Bash(gh auth token*)",
       "Bash(git push --force*)",
       "Bash(git push * --force*)",
