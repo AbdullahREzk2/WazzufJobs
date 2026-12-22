@@ -1,6 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
   "permissions": {
+    "disableBypassPermissionsMode": "disable",
     "deny": [
       "Bash(gh pr merge *)",
       "Bash(gh pr review * --approve*)",

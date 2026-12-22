@@ -84,5 +84,6 @@ npx ng test --watch=false
 **defence in depth**: pattern-based rules can be bypassed (for example `sh -c '...'`, a plain `git push` to a
 protected upstream, a git or gh alias, or a script that opens a file itself). **Branch protection on GitHub is the
 real enforcement** (PR required, admins included, required CI checks, no force-push or deletion). Never try to work
-around either. Changes to the rules take effect in a new session. Personal settings belong in
+around either. `disableBypassPermissionsMode: "disable"` prevents sessions from running in bypass-permissions mode
+(which skips permission prompts). Changes to the rules take effect in a new session. Personal settings belong in
 `.claude/settings.local.json` (gitignored); a deny rule cannot be overridden from any scope.
