@@ -1,6 +1,6 @@
 # Phase 02: domain model, identity & authorization core (architecture)
 
-> Status: **APPROVED for staged local implementation (2026-10-31).** Stages S0–S6a complete (local); S6b and later not started.
+> Status: **APPROVED for staged local implementation (2026-10-31).** Stages S0–S6a complete (local); S6b and later not started. S6b is split into S6b-1 and S6b-2 (D-S6B-00); the S6b decisions D-S6B-00…16 in the decision log take precedence over older text, and amended statements cite them.
 > Branch `phase/02-domain-identity` (from `master` `282a7a2`). Decisions: `docs/decisions/p02-decision-log.md`. Invariants: `docs/architecture/security-invariants.md`. VER-08 results: `docs/architecture/ver-08-auth-proxy-probe.md`.
 > Production reset (D-RESET), deployment and publication each still require separate approval.
 
@@ -39,7 +39,7 @@ Today's features keep working throughout. The phase ends with an **approved** re
 - no seeded or default admin, and fail-closed when no admin exists;
 - last-admin guard (it becomes the last-SuperAdmin guard);
 - Swagger and Hangfire unreachable in production;
-- rate limit of 20/min per **real client IP** on `/api/Auth/*`;
+- rate limit of 20/min per **real client IP** on the direct `/api/Auth/*` credential and email endpoints (the four proxied cookie endpoints use per-token limits instead, D-S6B-05);
 - Google sign-in disabled when no ClientId is configured;
 - CV uploads disabled (503);
 - lifecycle log and `/health`;
@@ -147,11 +147,12 @@ The existing C0 admin gate on `/api/Applications/*` stays as SuperAdmin-only unt
 **Access token:**
 - HS256 with the existing key, **15 min** (previously 30).
 - Claims: `sub`, `sid`, `acct`, `amr`, `roles` (+ legacy aliases: SuperAdmin → also `Admin`, Candidate → also `User`), `permissions`.
-- Returned in the response body and kept **in memory only** by the SPA.
+- Returned in the response body and kept **in memory only** by the SPA, together with the profile. On startup the SPA restores both via refresh and deletes the legacy `localStorage` keys `wazzuf_token`, `wazzuf_refresh` and `wazzuf_user` (D-S6B-10).
+- JwtBearer `ClockSkew` = 30 s (D-S6B-11).
 
 **Session check:**
 - `JwtBearerEvents.OnTokenValidated` rejects a token if its session is revoked or past its absolute expiry, or its user is disabled.
-- Results are cached for at most 30 s in `IMemoryCache`. Revocations in this process evict the entry immediately; MonsterASP runs one worker process (verified in the rehearsal), so the effect is immediate in practice.
+- Results are cached for at most 30 s in `IMemoryCache`. Revocations in this process evict the entry immediately. That MonsterASP runs a single worker process, which would make the effect immediate in practice, is **pending verification in S10/S11** (D-S6B-12); until then a revocation made in another process takes effect within 30 s.
 
 **Revoking all of a user's sessions** happens on any of these:
 - the user is disabled;
@@ -206,8 +207,9 @@ A refresh token is 32 random bytes (base64url). The DB stores only SHA-256(token
   - **5xx or network error** → **no sign-out**; the request fails and the next action retries. A slow cold start on MonsterASP or a Vercel 504 must not destroy sessions.
 
 **Other session operations:**
-- **Login and 2FA completion:** create the session and a single-use, browser-bound **hand-off**. The first refresh token is issued only when the hand-off is redeemed through the proxy (§5.3), under the same index guarantee.
-- **Logout:** revoke the session (CAS on `RevokedAt IS NULL`) and clear the cookie.
+- **Login and 2FA completion:** create the session and a single-use, browser-bound **hand-off**. The first refresh token is issued only when the hand-off is redeemed through the proxy (§5.3), under the same index guarantee. Login **without** `bindingHash` stays allowed: it returns an access token and creates a session, but no refresh token is ever issued for it (D-S6B-04).
+- **Refresh:** the existing `refresh` endpoint is replaced in place by this engine, reading the cookie only (request body ignored, proxy-only). `revoke-refresh-token` returns 410 ProblemDetails `Auth.EndpointRetired`. `LegacyRefreshTokens` is no longer read or written (tested); the table is dropped in #18, before S10 (D-S6B-02).
+- **Logout** (proxied): identifies the session from the refresh cookie, whether its token is current or already consumed, and revokes it (CAS on `RevokedAt IS NULL`). It **always** returns 204 and clears the cookie, also for an unknown or expired cookie. No bearer token is needed; the proxy gate and CSRF are required. Audit `auth.logout` (D-S6B-01).
 - **Session list and "sign out other sessions"** under `/api/v1/me/sessions`.
 
 **Tests (SQL Server, real concurrency):**
@@ -232,21 +234,23 @@ A refresh token is 32 random bytes (base64url). The DB stores only SHA-256(token
 **Browser-bound session hand-off (no refresh token ever in a body):**
 1. **Prepare** (proxied `POST /api/auth/session/prepare`, stateless, no DB write):
    - sets `__Secure-wj_bind=N` (N is 256-bit random; `HttpOnly; Secure; SameSite=Strict; Path=/api/auth; Max-Age=600`, host-only);
-   - returns `bindingHash = base64url(SHA-256(N))`.
+   - returns `{bindingHash}` with `bindingHash = base64url(SHA-256(N))` (D-S6B-03).
 2. **Authenticate** (direct `login`, or `2fa/verify` for staff) with `bindingHash`:
-   - creates the session;
-   - returns the access token plus a **hand-off** code (256-bit random, single-use, expires after 60 s). It is stored only as SHA-256, together with `SessionId` and `bindingHash`, in `AuthChallenges` (`Purpose = SessionHandoff`).
-3. **Establish** (proxied `POST /api/auth/session` with the hand-off):
+   - creates a **pending session** with a **15-minute absolute expiry** (D-S6B-13);
+   - creates a **hand-off** code (256-bit random, single-use, expires after 60 s). It is stored only as SHA-256, together with `SessionId` and `bindingHash`, in `AuthChallenges` (`Purpose = SessionHandoff`);
+   - `login` takes `{email, password, bindingHash?}` and, with `bindingHash`, returns **only** `{handoff, handoffExpiresIn: 60}`: no access token (D-S6B-03). The access token comes from step 3. (D-S6B-03 covers `login` only; the `2fa/verify` response is left open for S7.)
+3. **Establish** (proxied `POST /api/auth/session` with `{handoff}`):
+   - consume the hand-off atomically (CAS on `ConsumedAt IS NULL AND ExpiresAt > now`) **before** the binding check (D-S6B-08);
    - check SHA-256(cookie N) == the stored `bindingHash` (constant-time);
-   - consume the hand-off atomically (CAS on `ConsumedAt IS NULL AND ExpiresAt > now`);
-   - in the same transaction, issue the session's **first refresh token** (filtered unique index, §5.2);
-   - `Set-Cookie: __Secure-wj_rt`, and clear `__Secure-wj_bind`.
-4. **Refresh and logout** (proxied) work as in §5.2, using the cookie.
+   - **any failure** (unknown, expired or already consumed hand-off, missing or wrong binding cookie) burns the hand-off, returns a uniform 401 and audits `auth.handoff.failed` (D-S6B-08);
+   - in the same transaction, extend the pending session to the normal `SessionPolicy` lifetimes (D-S6B-13) and issue its **first refresh token** (filtered unique index, §5.2);
+   - respond `{id, email, userName, firstName, lastName, token, expiresIn}` with `Set-Cookie: __Secure-wj_rt`, and clear `__Secure-wj_bind` (D-S6B-03).
+4. **Refresh and logout** (proxied) work as in §5.2, using the cookie. `refresh` takes no body and returns the same shape as step 3 with the rotated cookie; `logout` returns 204 (D-S6B-01, D-S6B-03).
 
 **Why this is safe:**
-- An XSS that steals the hand-off and `bindingHash` can't redeem them in another browser, because N is httpOnly and exists only in the victim's browser.
-- A hand-off that is never redeemed leaves a session without a refresh token, which ends when its 15-minute access token expires.
-- Non-browser tools (post-deploy checks) use direct login and the access token only.
+- An XSS that steals the hand-off and `bindingHash` can't redeem them in another browser, because N is httpOnly and exists only in the victim's browser. A failed attempt burns the hand-off (D-S6B-08).
+- A hand-off that is never redeemed leaves a pending session without a refresh token or access token, which is dead after its 15-minute absolute expiry (D-S6B-13).
+- Non-browser tools (post-deploy checks) use direct login **without** `bindingHash`: access token and session, no refresh token. They must send `X-WJ-CSRF` like every other client, and the two `tools/c0/deploy` scripts are updated for it (D-S6B-04).
 
 **Cookies:**
 - **Refresh cookie:** `__Secure-wj_rt=<token>; Path=/api/auth; HttpOnly; Secure; SameSite=Strict; Max-Age=<token lifetime>`, with no `Domain` attribute.
@@ -258,9 +262,10 @@ A refresh token is 32 random bytes (base64url). The DB stores only SHA-256(token
 **CSRF:**
 - Proxied endpoints require all of:
   1. `X-WJ-CSRF: 1`. It is not CORS-safelisted, so a cross-origin request needs a preflight, which reaches the API (VER-08 P5), and the API's CORS policy rejects foreign origins;
-  2. an allowlisted `Origin` (`https://wazzuf-jobs.vercel.app`, `http://localhost:4200`) or `Sec-Fetch-Site: same-origin`;
+  2. an allowlisted `Origin` or `Sec-Fetch-Site: same-origin`. The allowlist is **per environment**: Production allows `https://wazzuf-jobs.vercel.app` and **excludes localhost**; Development includes `http://localhost:4200` (D-S6B-07);
   3. SameSite=Strict cookies.
-- Direct credential endpoints keep the existing CORS allowlist and also require `X-WJ-CSRF` (login-CSRF defense).
+- Direct credential endpoints keep the existing CORS allowlist and also require `X-WJ-CSRF` (login-CSRF defense), for **all** clients, browser or not (D-S6B-04). `Confirm-Email` stays a direct endpoint with `X-WJ-CSRF` sent by the SPA, provided the email link opens an SPA route (the implementer confirms this, D-S6B-14).
+- **Every CSRF or origin failure** returns 403 ProblemDetails `Auth.CsrfRejected`, identical for a missing header, a wrong value or a disallowed origin, without revealing which check failed (D-S6B-14).
 - Refresh is POST-only, so a cross-site navigation can never trigger it.
 - **CSRF protection therefore doesn't rely on SameSite alone.** This matters because real Safari is not yet verified (VER-08 F3).
 
@@ -269,7 +274,9 @@ A refresh token is 32 random bytes (base64url). The DB stores only SHA-256(token
 ### 5.4 Vercel authentication proxy (D-PROXY, D-PROXY-IP v2)
 Sources: the Vercel docs on rewrites, request headers, `vercel.json` and WAF rate limiting, read 2026-10-31. The behaviour was verified by VER-08.
 
-**`vercel.json` (added before the existing SPA catch-all):**
+**`vercel.json` route (placed before the SPA fallback):**
+
+Vercel rejects `routes` combined with `rewrites`, `redirects`, `headers`, `cleanUrls` or `trailingSlash`, so the production `vercel.json` must be **routes-only**: today's SPA catch-all (a `rewrites` entry) is expressed as routes too. The file itself is I-13 (#13) (D-S6B-ROUTES). If `vercel build` would need a login or a project link, it is validated with `@vercel/routing-utils` (`normalizeRoutes`) plus a schema check instead; the real proxy is validated on a Vercel preview deployment in S10, with owner approval (D-S6B-15).
 ```json
 "routes": [{
   "src": "^/api/auth/(session/prepare|session|refresh|logout)$", "methods": ["POST","OPTIONS"],
@@ -294,15 +301,18 @@ Sources: the Vercel docs on rewrites, request headers, `vercel.json` and WAF rat
 | Cookie endpoint **without** exactly one valid `X-WJ-Proxy-Secret`, which includes direct calls, a missing or wrong secret, two secret headers, an empty value, or the literal `$WJ_PROXY_SECRET` (unset env var) | **403 `Proxy.Required`** |
 | Credential endpoint carrying `X-WJ-Proxy-Secret` (any value) **or** `X-Vercel-Id` (it came through some Vercel route, where all users share Vercel egress IPs) | **403 `Proxy.NotAllowedHere`** |
 | Any endpoint | `Forwarded`, `X-Forwarded-For`, `X-Real-IP` and `X-Vercel-*-For` are **never read**. ASP.NET `ForwardedHeaders` middleware stays **off** (asserted by a test). |
-| `Proxy:SharedSecret` missing in Production | Startup error, and the lifecycle log shows `proxy=unconfigured`. Cookie endpoints return 403; direct login still works but no session can be established, which the S11 check catches. |
+| Outside Development: `Proxy:SharedSecret` missing, or it or a configured `Proxy:PreviousSharedSecret` not base64 decoding to ≥ 32 bytes | **Startup failure** (D-S6B-06) |
+| Any environment (in practice Development) with no secret configured | Cookie endpoints **fail closed**: 403 `Proxy.Required`. There is **no bypass switch** (D-S6B-06). |
 
+- Secrets: `Proxy:SharedSecret` plus an optional `Proxy:PreviousSharedSecret`, each base64 decoding to ≥ 32 bytes (D-S6B-06).
 - Secret comparison: SHA-256 digests compared with `CryptographicOperations.FixedTimeEquals`. The current and previous secret are accepted during rotation.
 
 **Rate limiting:**
-- **Direct credential and email endpoints:** the C0 `ipLimit` (20/min) keyed by the TCP peer, IPv4 full address or **IPv6 /64**. Header forgery has no effect because no header is read. Identity lockout per account plus a per-account limiter on `login` and `2fa/verify` add defense in depth.
-- **Proxied cookie endpoints:** no IP partitioning, because every request arrives from Vercel egress IPs.
-  - **Per-token limiter:** SHA-256 of the presented cookie or hand-off, 10/min.
-  - **Failure-only global budget:** unknown, expired or invalid tokens share one bucket (e.g. 120/min). A garbage flood can't consume the capacity of valid refreshes.
+- **Direct credential and email endpoints:** the C0 `ipLimit` (20/min) keyed by the TCP peer, IPv4 full address or **IPv6 /64** (D-S6B-05). Header forgery has no effect because no header is read. Identity lockout per account plus a per-account limiter on `login` and `2fa/verify` add defense in depth. The per-account `login` limiter allows **10 requests per 5 minutes per normalized email** (D-S6B-05).
+- **Proxied cookie endpoints:** no IP partitioning, because every request arrives from Vercel egress IPs; `ipLimit` is **removed** from all four (D-S6B-05).
+  - **Per-token limiter** on `refresh`, `logout` and `session`: SHA-256 of the presented cookie or hand-off, 10/min (D-S6B-05).
+  - **`prepare`: no limiter.** It is stateless and writes nothing (D-S6B-05).
+  - **Global failure budget: monitoring only.** When unknown, expired or invalid tokens exceed 120 failures/min, the API emits a rate-limited security warning. It **never blocks** a request, because a blocking global budget reachable through the public proxy would be a trivial denial-of-service lever (D-S6B-05).
   - The SPA treats a 429 as transient and never signs out.
 - **Optional (D-WAF-RATELIMIT, not configured):** a Vercel WAF rate-limit rule on `/api/auth/*`. It is documented, available on Hobby (one rule per project), keyed by the visitor IP at Vercel's edge, fixed window, per-region counters.
 
@@ -317,6 +327,7 @@ Sources: the Vercel docs on rewrites, request headers, `vercel.json` and WAF rat
 | Preview and deployment URLs are behind Vercel SSO | Verification uses production domains of throwaway projects only. No protection bypass is created. |
 | Vercel egress IPs are not stable, and forwarded IP headers are not a reliable boundary (`X-Vercel-Forwarded-For` proved spoofable) | **No IP is derived from headers** (D-PROXY-IP v2). The shared secret is the only proxy trust anchor, and it gates only high-entropy endpoints. |
 | Path matching is case-sensitive | Lowercase paths in the SPA; verified (VER-08 P1) |
+| `routes` can't be combined with `rewrites`, `redirects`, `headers`, `cleanUrls` or `trailingSlash` | Production `vercel.json` is routes-only (#13, D-S6B-ROUTES), validated per D-S6B-15 |
 
 ### 5.5 VER-08 probe: outcome (S0, 2026-10-31)
 - **Result:** cookie transport viable. All mandatory checks passed in Chromium and Firefox: routing, secret injection, CSRF pass-through, caching, confidentiality, and cookie attributes and scoping.
@@ -427,7 +438,8 @@ Sources: the Vercel docs on rewrites, request headers, `vercel.json` and WAF rat
 | `03_reference_data.sql` | Categories (the current local list, without icons) and the platform company (MERGE) |
 | `04_verify_schema.sql` | Read-only: tables, migration id, role and claim counts, 0 users |
 | `05_attach_synthetic_verification_resumes.sql` | Attaches 2 synthetic resumes to two owner-registered **test** candidates. Dry-run/apply; only for emails passed in and only for Candidate accounts. |
-| `90_rollback_to_p01_schema.sql` | Drops the Baseline_v2 objects (guard: expects Baseline_v2) and applies the old migrations' idempotent script, giving an empty P01-compatible DB |
+| `90_rollback_drop_baseline_v2.sql` | Rollback step 1: drops the Baseline_v2 objects and Hangfire (guard: expects Baseline_v2; dry run by default) (D-S6B-12) |
+| `91_p01_schema.sql` | Rollback step 2: the old migrations' idempotent script (from tag `pre-baseline-v2`), giving an empty P01-compatible DB (D-S6B-12) |
 
 **Effects of the reset (disposable data, accepted):**
 - All users are removed, including `admin@wazzuf.com` and the disabled test account.
@@ -454,7 +466,7 @@ The dev DB `WazzufJobsDB` and production are **never** touched.
 
 | Step | Action | Must show |
 |---|---|---|
-| R1 Old schema with data | Create `…_P02Reh`. Apply `p01_schema.sql` (idempotent script generated from tag `pre-baseline-v2`). Run `r1_seed_synthetic_old.sql`: synthetic users (dummy hashes), roles, jobs, applications, CVs with fake keys, refresh tokens, and Hangfire jobs (via a short P01 API run). Also create a foreign table `dbo.Zz_Unrelated`. | Row counts > 0 in every app table |
+| R1 Old schema with data | Create `…_P02Reh`. Apply `91_p01_schema.sql` (idempotent script generated from tag `pre-baseline-v2`; D-S6B-12). Run `r1_seed_synthetic_old.sql`: synthetic users (dummy hashes), roles, jobs, applications, CVs with fake keys, refresh tokens, and Hangfire jobs (via a short P01 API run). Also create a foreign table `dbo.Zz_Unrelated`. | Row counts > 0 in every app table |
 | R2 Guard negatives | Run `01` with a wrong `@ExpectedDatabase`, then against `…_Guard` with an extra migration row, then against an already-reset DB | **All three abort** before any change. Row counts unchanged. |
 | R3 Reset | `01` dry-run (output compared with the expected allowlist), then `@Apply=1` | All app tables, `__EFMigrationsHistory` and the `HangFire` schema are gone. **`Zz_Unrelated` is untouched and reported.** |
 | R4 Baseline | `02` twice, `03` twice, then `04` | Second runs are no-ops. One migration id (`Baseline_v2`). Role and claim counts equal the catalog. 0 users. The platform company and categories exist. |
@@ -464,12 +476,12 @@ The dev DB `WazzufJobsDB` and production are **never** touched.
 | R8 TOTP enrollment | Log in → `requiresTwoFactorSetup` (no tokens) → enroll. `totp.ps1` (local RFC 6238 helper) computes codes from the returned key → confirm → 10 recovery codes shown once. | DB: the authenticator value is **not** the base32 key (encrypted with a `kid` prefix). Recovery codes are hashes. Audit `auth.2fa.enrolled`. |
 | R9 Staff authentication | Log in → `requiresTwoFactor` → wrong code ×5 → lockout. Wait for or unlock the lockout → correct code → tokens + cookie. **The same code again is rejected** (replay). One recovery code works once, then is rejected. | Challenges expire after 5 min (fake clock in the automated test; one real check). |
 | R10 Candidate sessions | Register and confirm 2 synthetic candidates. Sign in via prepare → direct login → hand-off establishment (no refresh token in any body; cookie set). Refresh via the cookie container rotates. **10 parallel refreshes → 1×200 + 9×409** and one active token in the DB. Replay of the consumed token after 11 s → **session revoked**, audit row, access token rejected within 30 s. Logout works. Password change revokes all sessions. | All assertions pass |
-| R11 Proxy gate and rate limit | Cookie endpoints: valid secret (simulated proxy) → accepted; no, wrong, duplicated or literal-`$VAR` secret → 403. Credential endpoints with a secret or `X-Vercel-Id` → 403. Forged `Forwarded`, `X-Forwarded-For`, `X-Real-IP`, `X-Vercel-*` on `login` → ignored (the 21st request from the TCP peer → 429). Garbage-token flood on `refresh` → only the failure budget is exhausted, and a valid refresh still succeeds. | C0 limit preserved per real TCP client |
-| R12 SPA end to end | `ng serve` with `proxy.conf.json` (adds the secret locally). Manual checks: candidate login, reload (silent refresh), two tabs refreshing at once (Web Locks; no sign-out), admin login with TOTP, enrollment UI, Roles page read-only. | Owner-style manual checklist |
+| R11 Proxy gate and rate limit | Cookie endpoints: valid secret (simulated proxy) → accepted; no, wrong, duplicated or literal-`$VAR` secret → 403. Credential endpoints with a secret or `X-Vercel-Id` → 403. Forged `Forwarded`, `X-Forwarded-For`, `X-Real-IP`, `X-Vercel-*` on `login` → ignored (the 21st request from the TCP peer → 429). Garbage-token flood on `refresh` → the failure-budget warning is logged (rate-limited), nothing is blocked, and a valid refresh still succeeds (D-S6B-05). | C0 limit preserved per real TCP client |
+| R12 SPA end to end | `ng serve` with `proxy.conf.js` (forwards only the four auth routes and adds the secret from `WJ_PROXY_SECRET`, D-S6B-07). Manual checks: candidate login, reload (silent refresh), two tabs refreshing at once (Web Locks; no sign-out), admin login with TOTP, enrollment UI, Roles page read-only. | Owner-style manual checklist |
 | R13 Verification data | SuperAdmin creates a job. `05` (dry-run, then apply) attaches synthetic resumes (placeholder keys) to the 2 candidates. Both apply. Run `post-deploy-checks.ps1` (P02 edition) against `localhost`. | **All PASS**, including candidate → other application/CV **403** and upload **503** |
 | R14 Audit | Read-only query of `AuditLogs` | The expected actions are present. A secret/PII pattern scan of `Details` finds nothing. `UPDATE`/`DELETE` fail (trigger). |
 | R15 x86 | Repeat R6, R7 (on a fresh DB), R9 and R10 with a temporary **self-contained win-x86** build | Lifecycle shows `arch=X86`. All pass. The temporary build is deleted. |
-| R16 Rollback | Stop the API. `90` dry-run, then apply. | `__EFMigrationsHistory` holds the 2 old ids. Run the **P01 build** (tag, x64): `/health` Healthy, unknown login 401, admin endpoints fail closed (no admin). |
+| R16 Rollback | Stop the API. `90_rollback_drop_baseline_v2.sql` dry-run, then apply; then `91_p01_schema.sql` (D-S6B-12). | `__EFMigrationsHistory` holds the 2 old ids. Run the **P01 build** (tag, x64): `/health` Healthy, unknown login 401, admin endpoints fail closed (no admin). |
 | R17 Forward again | `01` → `02` → `03` → start P02 → `/health` Healthy → bootstrap works again on the empty DB | The forward path is repeatable after a rollback |
 | R18 Cleanup | Drop the rehearsal DBs. Delete the pickup folder and temporary builds. Clear the process environment. | Report with step results, script checksums and the package SHA-256 |
 
@@ -480,23 +492,31 @@ The dev DB `WazzufJobsDB` and production are **never** touched.
 ## 10. Backward compatibility with the current Angular app
 - All existing `/api/*` routes and DTO shapes are kept. They become thin adapters over the new handlers: `Job.CompanyId` = the platform company; CV ↔ the default `Resume`; onboarding/profile ↔ `CandidateProfiles`.
 - New endpoints go under `/api/v1/*` or `/api/Auth/2fa/*`.
-- **Contract snapshot test:**
+- **Contract snapshot test** (tracked as I-19, #19; D-S6B-12):
   - the Development OpenAPI document for the legacy paths is compared with the committed `Tests/Contracts/legacy-api.json`;
-  - deliberate changes are documented in the snapshot diff: the refresh token is removed from the login body, the login response gains 2FA fields, Roles mutations return 403, and the refresh body is ignored.
+  - deliberate changes are documented in the snapshot diff: the refresh token is removed from the login body, the login response gains 2FA fields, Roles mutations return 403, and the refresh body is ignored. From S6b also: `login` with `bindingHash` returns only `{handoff, handoffExpiresIn: 60}` (D-S6B-03), and `revoke-refresh-token` returns 410 `Auth.EndpointRetired` (D-S6B-02).
 - **JWT compatibility:** role aliases keep `role-guard.ts`/`seeker-guard.ts` working, and the permission strings are unchanged.
 
 **Frontend changes (the complete list):**
 
 | File | Change |
 |---|---|
-| `core/services/auth.service.ts` | Access token in memory. Sign-in flow: `session/prepare` (proxied), then `login` or `2fa/verify` (direct, with `bindingHash`), then `session` (proxied, hand-off). Silent refresh on app start (`provideAppInitializer`). Cookie endpoints use same-origin lowercase `/api/auth/*`. `X-WJ-CSRF` header on all auth calls. No tokens in `localStorage`. |
+| `core/services/auth.service.ts` | Access token and profile in memory only, restored on app start via refresh (`provideAppInitializer`); the legacy `localStorage` keys `wazzuf_token`, `wazzuf_refresh` and `wazzuf_user` are deleted on startup (D-S6B-10). Sign-in flow: `session/prepare` (proxied), then `login` or `2fa/verify` (direct, with `bindingHash`), then `session` (proxied, hand-off). Cookie endpoints use same-origin lowercase `/api/auth/*`. `X-WJ-CSRF` header on all auth calls. Cross-tab sign-out and sign-in via `BroadcastChannel("wj-auth")` (`signed-out` / `signed-in`); server-side revocation remains authoritative (D-S6B-09). |
 | `core/interceptors/auth-interceptor.ts` | **Single-flight** refresh within a tab; Web Locks (`wj-refresh`) across tabs; 409 → one retry; sign-out only on 401, never on 5xx or network errors |
 | `features/auth/login` | 2FA code step |
 | `features/admin/account-security` | Enrollment and recovery codes; sessions list |
 | `features/admin/manage-roles` | Read-only |
-| `vercel.json`, `proxy.conf.json` | Proxy route for the four cookie endpoints only + secret transform (no middleware); local development proxy |
-| `environment*.ts` | `authBaseUrl` |
+| `vercel.json` | Proxy route for the four cookie endpoints only + secret transform (no middleware); **routes-only** (D-S6B-ROUTES, #13) |
+| `proxy.conf.js` (replaces `proxy.conf.json`) | Local development proxy, see below (D-S6B-07) |
+| `environment*.ts` | `apiUrl` and `authBaseUrl`; in development `apiUrl` is direct `https://localhost:7154/api` and `authBaseUrl` is `/api/auth` (D-S6B-07) |
 | specs | `login.spec.ts` extended; interceptor and auth-service specs added |
+| `SrcCode/Frontend/e2e` | Browser E2E for the auth transport: Playwright in its own package with its own lockfile; the app's dependencies are untouched (D-S6B-16) |
+
+**Local development mirrors production (D-S6B-07):**
+- `apiUrl` goes direct to `https://localhost:7154/api`; `authBaseUrl` is `/api/auth` through `proxy.conf.js`.
+- `proxy.conf.js` forwards **only** the four auth routes and deletes, then sets, `X-WJ-Proxy-Secret` from the env var `WJ_PROXY_SECRET`. It fails loudly if the variable is unset. The value is never committed.
+- `__Secure-` cookies over `http://localhost` are accepted by Chromium and Firefox. Safari is unsupported for local development (documented).
+- The Production origin allowlist excludes localhost (§5.3).
 
 ## 11. Automated tests
 **Harness:**
@@ -511,13 +531,14 @@ The dev DB `WazzufJobsDB` and production are **never** touched.
 | **Authorization matrix** | Every endpoint from `EndpointDataSource` has an entry in `Tests/authorization-matrix.json` (status per persona). An endpoint without an entry fails the build. |
 | Tenant isolation | Company B (and a removed member) never reaches company A resources (404). `ICompanyAccessService` is tested exhaustively. Scoped-repository tests. |
 | Demo isolation | Each persona sees only its partition. No cross-partition apply. `IgnoreQueryFilters` appears only in an allowlisted set of places (source scan test). |
-| Sessions | The refresh token is hashed in the DB. CAS rotation under 20-way concurrency: exactly one success, the rest 409, one active token. The grace period issues no credentials. Reuse after the grace period → session revoked. Attacker-first ordering. The filtered unique index holds. RCSI on and off. Refresh works after access-token expiry. Revocation on disable, role change, password change and reset. Session check within 30 s. Cookie attributes. CSRF header and Origin required. No refresh token in any body. **Hand-off:** single use under 20-way concurrency; 60 s expiry; wrong or missing binding cookie → 401; another browser's binding fails; never redeemable directly. **Proxy gate:** cookie endpoints need exactly one valid secret (current or previous), otherwise 403; credential endpoints with a secret or `X-Vercel-Id` → 403. **IP:** forged, duplicated or conflicting forwarded headers never change the partition; `ForwardedHeaders` middleware absent; IPv6 same /64 shares a bucket. **Limits:** per-token limiter; garbage flood exhausts only the failure budget; 429 never signs out. |
+| Sessions | The refresh token is hashed in the DB. CAS rotation under 20-way concurrency: exactly one success, the rest 409, one active token. The grace period issues no credentials. Reuse after the grace period → session revoked. Attacker-first ordering. The filtered unique index holds. RCSI on and off. Refresh works after access-token expiry. Revocation on disable, role change, password change and reset. Session check within 30 s. Cookie attributes. CSRF header and Origin required. No refresh token in any body. **Hand-off:** single use under 20-way concurrency; 60 s expiry; wrong or missing binding cookie → 401; another browser's binding fails; any failure burns the hand-off (D-S6B-08); never redeemable directly; an unredeemed pending session is dead after 15 minutes (D-S6B-13). **Proxy gate:** cookie endpoints need exactly one valid secret (current or previous), otherwise 403; credential endpoints with a secret or `X-Vercel-Id` → 403. **IP:** forged, duplicated or conflicting forwarded headers never change the partition; `ForwardedHeaders` middleware absent; IPv6 same /64 shares a bucket. **Limits:** per-token limiter; a garbage flood triggers the failure-budget warning and blocks nothing (D-S6B-05); 429 never signs out. |
 | TOTP | Staff can't get tokens without TOTP. Enrollment; challenge expiry and attempt limits; replay rejected; recovery codes single-use; lockout; key not stored in plaintext. DemoAdmin exempt; candidates unaffected. |
 | Bootstrap | Works once. 404 when unconfigured, expired, already done, or a SuperAdmin exists. Wrong token, unconfirmed or disabled account, wrong password rejected. **Two concurrent calls on SQL Server → exactly one wins.** Audited. |
 | Audit | Each privileged action writes exactly one row. No secret or PII patterns in `Details`. `UPDATE`/`DELETE` fail on SQL Server. |
 | Schema | `has-pending-model-changes` = none. The idempotent script applies twice cleanly. The reset rehearsal passes. DB role claims equal the catalog. The schema guard fails closed on a mismatch. |
-| Contracts and leaks | Legacy OpenAPI snapshot. Leak sweep extended to all personas (no storage URLs, AI fields for candidates, other tenants' data, or refresh tokens). |
+| Contracts and leaks | Legacy OpenAPI snapshot (#19, D-S6B-12). Leak sweep extended to all personas (no storage URLs, AI fields for candidates, other tenants' data, or refresh tokens). |
 | Frontend | Vitest specs for login 2FA, single-flight interceptor, auth initializer; `ng build --configuration production` |
+| Browser E2E | Playwright (`SrcCode/Frontend/e2e`) as a separate CI job: Chromium and Firefox required; WebKit may fail with documented reasons (D-S6B-16) |
 
 ## 12. Stages (each a small commit series on `phase/02-domain-identity`; all tests green at every stage)
 | # | Stage | Gate |
@@ -531,11 +552,12 @@ The dev DB `WazzufJobsDB` and production are **never** touched.
 | S4 | Company membership, `ICompanyAccessService`, scoped repositories, two read endpoints. **Done 2026-11-01** (`docs/architecture/p02-s4-company-membership.md`; team-management handlers and last-owner guard implemented, not exposed until P04). | Isolation tests (332/332) |
 | S5 | Audit log + trigger + events on existing admin and auth actions. **Done 2026-11-01** (`docs/architecture/p02-s5-audit-log.md`; atomic privileged changes, keyed IP HMAC, `Security:DataKey` required outside Development). | Audit tests (375/375) |
 | S6a | Sessions, CAS rotation, reuse detection, session check, logout and session API (transport-neutral). **Done 2026-11-01** (`docs/architecture/p02-s6a-sessions.md`). Owner decision D-S6A-TRANSPORT: legacy login/refresh/revoke left unchanged until S6b; the rotation engine is not exposed yet. | Concurrency tests (SQL Server) (394/394) |
-| S6b | Split routing, proxy gate (`Proxy.Required` / `Proxy.NotAllowedHere`), browser-bound hand-off (`session/prepare`, `session`), cookies and CSRF, IPv6 /64 partitioning, per-token and failure-budget limiters + frontend auth service, interceptor (single-flight + Web Locks) and `vercel.json` | Proxy-gate, hand-off, header-forgery, rate-limit, cookie and CSRF tests; frontend specs |
+| S6b-1 | **Backend transport** (D-S6B-00; issues #4–#10): decisions recorded (#4); proxy gate (`Proxy.Required` / `Proxy.NotAllowedHere`) and its config (D-S6B-06); CSRF and origin enforcement (D-S6B-14); browser-bound hand-off (`session/prepare`, `login` with `bindingHash`, `session`; D-S6B-03, -08, -13); cookie refresh and logout, legacy retirement (D-S6B-01, -02); rate-limit rework: IPv6 /64, per-token and per-account limiters, failure-budget warning (D-S6B-05); `ClockSkew` 30 s (D-S6B-11) | Proxy-gate, hand-off, header-forgery, rate-limit, cookie and CSRF tests |
+| S6b-2 | **Frontend, `vercel.json`, dev proxy, browser E2E** (D-S6B-00; issues #11–#14): auth core with in-memory tokens and restore via refresh (D-S6B-10); interceptor (single-flight + Web Locks) and `BroadcastChannel` cross-tab sign-out (D-S6B-09); routes-only `vercel.json` (D-S6B-ROUTES, D-S6B-15) and `proxy.conf.js` (D-S6B-07); Playwright E2E (D-S6B-16) | Frontend specs; `vercel.json` validation; E2E (Chromium, Firefox). **S6b closes only when S6b-1 and S6b-2 are both merged** (D-S6B-00). |
 | S7 | Staff TOTP (+ encryption, recovery, reset, break-glass script) + frontend login step and enrollment | TOTP tests |
 | S8 | Super Admin bootstrap endpoint + tools + docs | Bootstrap tests incl. concurrency |
 | S9 | Demo isolation behavior | Demo tests |
-| S10 | Release candidate: full suite, frontend build and specs, vulnerability and secret scans, reproducible win-x86 package, **full rehearsal (forward + rollback)**, synthetic-PDF tool command, `post-deploy-checks.ps1` P02 edition, runbook, release notes. **STOP for approval.** | Report |
+| S10 | Release candidate: full suite, frontend build and specs, vulnerability and secret scans, reproducible win-x86 package, **full rehearsal (forward + rollback)**, synthetic-PDF tool command, `post-deploy-checks.ps1` P02 edition, runbook, release notes. Before S10: `LegacyRefreshTokens` dropped (#18, D-S6B-02). Real proxy validation on a Vercel preview deployment, with owner approval (D-S6B-15). **STOP for approval.** | Report |
 | S11 | *(approved)* Production deployment + verification | Checks pass |
 | S12 | *(approved)* Docs, push and `--no-ff` merge | Remotes verified |
 
@@ -592,7 +614,7 @@ The dev DB `WazzufJobsDB` and production are **never** touched.
 | Situation | Action |
 |---|---|
 | Before step 2 | Remove `app_offline` |
-| After the reset | Fix forward (preferred), **or**: `app_offline` → `90_rollback_to_p01_schema.sql` → P01 package → promote the previous Vercel deployment → remove `app_offline`. The DB is empty and fail-closed (no admin); bootstrap with the archived C0 script if needed. |
+| After the reset | Fix forward (preferred), **or**: `app_offline` → `90_rollback_drop_baseline_v2.sql` → `91_p01_schema.sql` (D-S6B-12) → P01 package → promote the previous Vercel deployment → remove `app_offline`. The DB is empty and fail-closed (no admin); bootstrap with the archived C0 script if needed. |
 | Always | **Never restore the pre-C0 build.** It re-seeds `Admin@123456` into an empty DB. |
 
 ## 14. Decisions requiring approval
@@ -653,7 +675,7 @@ win-x86 package: reproducible ×2, no config/pdb, runtimeconfig net10.0, checksu
 | 4 | A lost rotation response forces a re-login after the 10 s grace period | Low | Accepted trade-off for strict replay detection; documented |
 | 5 | Loss of `Security:DataKey` makes all staff TOTP secrets unreadable | Medium | The owner stores the key in a password manager. Key id prefix allows rotation. The break-glass script re-enrolls. |
 | 6 | Leaked `Proxy:SharedSecret` | Low | Only gates ≥ 256-bit-secret endpoints. No IP trust, so no rate-limit bypass. Dual-secret rotation. |
-| 7 | Session-cache revocation assumes one worker process (no web garden) | Low | Verified in the rehearsal (R15) and on MonsterASP. Otherwise revocation can take up to 30 s. |
+| 7 | Session-cache revocation assumes one worker process (no web garden) | Low | **Pending verification in S10/S11** (rehearsal and MonsterASP) (D-S6B-12). Otherwise revocation can take up to 30 s. |
 | 8 | Vercel Hobby terms (non-commercial) | Policy | D1/D2 at P12 |
 | 9 | Bootstrap depends on production email confirmation (Gmail SMTP) | Low | Verified first thing in the S11 deployment. If mail fails, stop before bootstrapping; no SQL shortcut without approval. |
 | 10 | The production reset is irreversible (disposable data, backup optional) | Accepted | D-RESET + D-BACKUP. The rehearsal proves forward, rollback and forward again. |

@@ -20,7 +20,7 @@ Design under test: architecture §5.3–§5.5.
 **Open:**
 - **Finding F1:** one Vercel header, `X-Vercel-Forwarded-For`, is client-spoofable. The design must not use it (A1).
 - **Real Safari** is not yet verified. The available WebKit engine is not representative (F3). This is an optional owner check.
-- **`X-Real-IP` / `X-Forwarded-For`** (the headers Vercel documents) could not be observed, because both public echo origins strip them. They are verified at the real API in S6b (A2).
+- **`X-Real-IP` / `X-Forwarded-For`** (the headers Vercel documents) could not be observed, because both public echo origins strip them. Under D-PROXY-IP v2 the API never reads them, so no verification of their values is needed. A2 was replaced (see "Superseded proposal"): S6b header-forgery tests and the S11 two-network check show that forged headers never change the rate-limit partition (D-S6B-12).
 
 ## Setup
 - **Vercel project:** a separate, temporary project `wj-auth-probe` (team `abdullahrezk2s-projects`), on its production domains `wj-auth-probe.vercel.app` and `wj-auth-probe-xsite.vercel.app`.
@@ -65,7 +65,7 @@ Design under test: architecture §5.3–§5.5.
 1. **No header is ever used as a client IP.** `ForwardedHeaders` middleware stays off.
 2. **Split routing:**
    - credential and email endpoints are **direct**, with C0 `ipLimit` keyed by the TCP peer (IPv6 per /64);
-   - only `session/prepare`, `session`, `refresh` and `logout` are **proxied**. They accept only ≥ 256-bit secrets and use per-token and failure-budget limits.
+   - only `session/prepare`, `session`, `refresh` and `logout` are **proxied**. They accept only ≥ 256-bit secrets and use per-token limits (`prepare` has none: it is stateless). The global failure budget is a monitoring threshold that never blocks (D-S6B-05).
 3. **Proxy gate:** cookie endpoints require exactly one valid secret, otherwise 403. Credential endpoints reached with a secret or `X-Vercel-Id` → 403.
 4. **Browser-bound, single-use hand-off** (`__Secure-wj_bind` + `bindingHash`) replaces setting the cookie in the login response. Approved subject to full local security and concurrency tests.
 5. **Vercel WAF per-IP rule:** optional and **not configured in production**.
@@ -87,6 +87,9 @@ The following amendments were proposed before the review. **A1 is rejected.** A2
   - caching disabled on the route plus `no-store` from the API;
   - lowercase `/api/auth` paths (cookie path and Vercel matching are both case-sensitive);
   - CSRF protection that doesn't depend on SameSite alone (custom header → preflight → API CORS; `Origin` allowlist; refresh is POST-only).
+
+## Correction: the probe configuration combines `routes` and `rewrites` (recorded 2026-12-22, #4)
+Vercel rejects `routes` combined with `rewrites`, `redirects`, `headers`, `cleanUrls` or `trailingSlash`. The probe's `tools/p02/ver-08-probe/site/vercel.json` combines `routes` (the three proxy routes) with a `rewrites` SPA catch-all, so it implies that the two can coexist. That implication is **corrected**: the probe configuration is not a template. The production `vercel.json` must be **routes-only**, with the SPA fallback expressed as routes too (I-13, #13) (D-S6B-ROUTES). The P1–P10 results above are not restated or reinterpreted by this note.
 
 ## Not adopted
 `X-Vercel-Proxy-Signature` / `-Ts` is present but undocumented for origin verification, so it is not relied on. The shared secret remains the trust anchor.
