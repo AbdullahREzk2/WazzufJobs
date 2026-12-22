@@ -9,6 +9,8 @@ This repository is developed in phases (C0, P01, P02, …). Each phase lives on 
 
 The implementer never merges, never pushes to a protected branch, never force-pushes and never rewrites published history.
 
+Coding agents follow [AGENTS.md](AGENTS.md), the single source of truth for agent rules (imported by `CLAUDE.md`, partly enforced by `.claude/settings.json`).
+
 ## Issues
 - All work starts from an issue. Issue titles use the backlog id: `[I-05] Proxy gate …`. Later phases have one `[parent]` issue that is split into child issues when the phase starts.
 - Every issue has these sections: Goal · Scope · Out of scope · Acceptance criteria · Tests required · Decisions/References · Depends on (and Open questions where needed).
@@ -31,6 +33,7 @@ The implementer never merges, never pushes to a protected branch, never force-pu
   - Work branches are **squash-merged**.
   - The end-of-phase merge of a phase branch into `master` uses a **merge commit**.
 - Head branches are deleted automatically after merge.
+- Pull requests into the phase branch do **not** close their issue automatically (`Closes #n` only acts on the default branch). After the merge, the issue is closed manually: `gh issue close <n> --reason completed --comment "Done in #<pr> (merged as <sha>)."`
 - All review conversations must be resolved before merging.
 
 ## Tests
