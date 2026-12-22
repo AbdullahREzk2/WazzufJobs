@@ -128,6 +128,6 @@ The authorization matrix has the four endpoints (`-YYYYY`). Matrix requests now 
 |---|---|---|
 | F-S6a-1 | The live refresh endpoint is still the broken legacy one (F-S5-1), and legacy plaintext refresh tokens are still issued at login (owner decision §0). Access tokens now last 15 minutes, so a locally running SPA signs users out every 15 minutes until S6b. | S6b wires the engine through the cookie, removes the legacy tokens and the token from the login body, and runs one transport only. Nothing deploys before S6b (S11). |
 | F-S6a-2 | The committed `appsettings.json` still says `Jwt:ExpiryMinutes: 30`; the code caps it at 15 | Harmless. The production value is owner configuration (not in the package). Optionally align it at S11. |
-| R-1 | The session check costs one indexed query per session per 30 s | Bounded by the cache; MonsterASP runs one worker process |
+| R-1 | The session check costs one indexed query per session per 30 s | Bounded by the cache. That MonsterASP runs one worker process is **pending verification in S10/S11** (D-S6B-12). |
 | R-2 | Rotation and grace are exercised in tests through `ISessionService`; `Retry-After`, cookie clearing and CSRF are transport concerns | S6b |
-| R-3 | The legacy `LegacyRefreshTokens` table (T3) remains until S6b removes the legacy transport | S6b |
+| R-3 | The legacy `LegacyRefreshTokens` table (T3) remains until S6b removes the legacy transport | S6b stops reading and writing it; the table is dropped in #18, before S10 (D-S6B-02) |
