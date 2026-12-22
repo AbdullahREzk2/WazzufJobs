@@ -73,8 +73,8 @@ Each entry records what was decided, by whom and when, and where the design is s
 | D-BACKUP | Optional MonsterASP backup before the reset | 13 | Recommended; owner's choice at S11 |
 | D-DEPLOY / D-PUSH | Production deployment, then pushing and merging | 13 | **Gated**: S11 / S12 |
 
-## S6b decisions (D-S6B-00 … D-S6B-16)
-Source: issue #4 (decision text D0–D12 and its tech-lead decision of 2026-12-09) and the tech-lead decisions of 2026-12-09 on #7 (D13), #6 (D14), #13 (D15) and #14 (D16). D-S6B-*nn* is D*nn* of those texts. **These decisions take precedence over older text** in the architecture documents; every amended statement cites its id. Wording is tidied; the meaning is unchanged.
+## S6b decisions (D-S6B-00 … D-S6B-18)
+Source: issue #4 (decision text D0–D12 and its tech-lead decision of 2026-12-09) and the tech-lead decisions of 2026-12-09 on #7 (D13), #6 (D14), #13 (D15) and #14 (D16), and the tech-lead decisions of 2026-12-22 on PR #40 (D17, D18). D-S6B-*nn* is D*nn* of those texts. **These decisions take precedence over older text** in the architecture documents; every amended statement cites its id. Wording is tidied; the meaning is unchanged.
 
 | ID | Decision | § | Status |
 |---|---|---|---|
@@ -96,3 +96,5 @@ Source: issue #4 (decision text D0–D12 and its tech-lead decision of 2026-12-0
 | D-S6B-14 | Any CSRF or origin failure returns 403 ProblemDetails `Auth.CsrfRejected`, identical for a missing header, a wrong value or a disallowed origin, without revealing which check failed. Confirm-Email: the implementer confirms that the email link opens an SPA route; if so it stays a direct endpoint and the SPA sends `X-WJ-CSRF`. | 5.3 | Approved 2026-12-09 (tech lead, #6) |
 | D-S6B-15 | If `vercel build` needs a login or a project link, do neither: validate `vercel.json` with a script using `@vercel/routing-utils` (`normalizeRoutes`) plus a schema check. Real proxy validation happens on a Vercel preview deployment in S10 (owner approval). | 5.4, 12 | Approved 2026-12-09 (tech lead, #13) |
 | D-S6B-16 | Playwright lives in its own package at `SrcCode/Frontend/e2e` with its own lockfile; the app's dependencies are untouched. CI runs E2E as a separate job: Chromium and Firefox required; WebKit may fail with documented reasons. | 10, 11 | Approved 2026-12-09 (tech lead, #14) |
+| D-S6B-17 | The per-account login limiter counts **every** attempt for the normalized email, including emails with no account (no account-existence signal). Rehearsal R11 and the §13 post-deploy check test the IP limit with a distinct non-existent email per request (`ratelimit-<n>@example.invalid`), still expecting 429 at request 21, and add a separate per-account check: 11 requests with the same email, 429 on the 11th. Implemented in #9. | 5.4, 9.1, 13 | Approved 2026-12-22 (tech lead) |
+| D-S6B-18 | Origin allowlist per environment: Development = `http://localhost:4200` **only**; Production = `https://wazzuf-jobs.vercel.app` **only** | 5.3 | Approved 2026-12-22 (tech lead) |

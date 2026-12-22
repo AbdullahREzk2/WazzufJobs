@@ -1,6 +1,6 @@
 # Phase 02: domain model, identity & authorization core (architecture)
 
-> Status: **APPROVED for staged local implementation (2026-10-31).** Stages S0–S6a complete (local); S6b and later not started. S6b is split into S6b-1 and S6b-2 (D-S6B-00); the S6b decisions D-S6B-00…16 in the decision log take precedence over older text, and amended statements cite them.
+> Status: **APPROVED for staged local implementation (2026-10-31).** Stages S0–S6a complete (local); S6b and later not started. S6b is split into S6b-1 and S6b-2 (D-S6B-00); the S6b decisions D-S6B-00…18 in the decision log take precedence over older text, and amended statements cite them.
 > Branch `phase/02-domain-identity` (from `master` `282a7a2`). Decisions: `docs/decisions/p02-decision-log.md`. Invariants: `docs/architecture/security-invariants.md`. VER-08 results: `docs/architecture/ver-08-auth-proxy-probe.md`.
 > Production reset (D-RESET), deployment and publication each still require separate approval.
 
@@ -262,7 +262,7 @@ A refresh token is 32 random bytes (base64url). The DB stores only SHA-256(token
 **CSRF:**
 - Proxied endpoints require all of:
   1. `X-WJ-CSRF: 1`. It is not CORS-safelisted, so a cross-origin request needs a preflight, which reaches the API (VER-08 P5), and the API's CORS policy rejects foreign origins;
-  2. an allowlisted `Origin` or `Sec-Fetch-Site: same-origin`. The allowlist is **per environment**: Production allows `https://wazzuf-jobs.vercel.app` and **excludes localhost**; Development includes `http://localhost:4200` (D-S6B-07);
+  2. an allowlisted `Origin` or `Sec-Fetch-Site: same-origin`. The allowlist is **per environment**: Production allows **only** `https://wazzuf-jobs.vercel.app` (localhost excluded, D-S6B-07); Development allows **only** `http://localhost:4200` (D-S6B-18);
   3. SameSite=Strict cookies.
 - Direct credential endpoints keep the existing CORS allowlist and also require `X-WJ-CSRF` (login-CSRF defense), for **all** clients, browser or not (D-S6B-04). `Confirm-Email` stays a direct endpoint with `X-WJ-CSRF` sent by the SPA, provided the email link opens an SPA route (the implementer confirms this, D-S6B-14).
 - **Every CSRF or origin failure** returns 403 ProblemDetails `Auth.CsrfRejected`, identical for a missing header, a wrong value or a disallowed origin, without revealing which check failed (D-S6B-14).
@@ -308,7 +308,7 @@ Vercel rejects `routes` combined with `rewrites`, `redirects`, `headers`, `clean
 - Secret comparison: SHA-256 digests compared with `CryptographicOperations.FixedTimeEquals`. The current and previous secret are accepted during rotation.
 
 **Rate limiting:**
-- **Direct credential and email endpoints:** the C0 `ipLimit` (20/min) keyed by the TCP peer, IPv4 full address or **IPv6 /64** (D-S6B-05). Header forgery has no effect because no header is read. Identity lockout per account plus a per-account limiter on `login` and `2fa/verify` add defense in depth. The per-account `login` limiter allows **10 requests per 5 minutes per normalized email** (D-S6B-05).
+- **Direct credential and email endpoints:** the C0 `ipLimit` (20/min) keyed by the TCP peer, IPv4 full address or **IPv6 /64** (D-S6B-05). Header forgery has no effect because no header is read. Identity lockout per account plus a per-account limiter on `login` and `2fa/verify` add defense in depth. The per-account `login` limiter allows **10 requests per 5 minutes per normalized email** (D-S6B-05) and counts every attempt for that email, including emails with no account, so it gives no account-existence signal (D-S6B-17).
 - **Proxied cookie endpoints:** no IP partitioning, because every request arrives from Vercel egress IPs; `ipLimit` is **removed** from all four (D-S6B-05).
   - **Per-token limiter** on `refresh`, `logout` and `session`: SHA-256 of the presented cookie or hand-off, 10/min (D-S6B-05).
   - **`prepare`: no limiter.** It is stateless and writes nothing (D-S6B-05).
@@ -427,7 +427,7 @@ Vercel rejects `routes` combined with `rewrites`, `redirects`, `headers`, `clean
 - `DatabaseHealthCheck` (reused) also verifies that `__EFMigrationsHistory` holds the expected migration id.
 - On a mismatch, `/health` reports Unhealthy, the lifecycle log records `schema-mismatch`, and the app fails closed.
 
-**Reviewed scripts in `db/p02/`:**
+**Reviewed scripts in `tools/p02/db/`:**
 - All are idempotent and use `SET XACT_ABORT ON`.
 - They follow the C0 pattern: dry-run by default and `@Apply = 1` to execute.
 
@@ -476,7 +476,7 @@ The dev DB `WazzufJobsDB` and production are **never** touched.
 | R8 TOTP enrollment | Log in → `requiresTwoFactorSetup` (no tokens) → enroll. `totp.ps1` (local RFC 6238 helper) computes codes from the returned key → confirm → 10 recovery codes shown once. | DB: the authenticator value is **not** the base32 key (encrypted with a `kid` prefix). Recovery codes are hashes. Audit `auth.2fa.enrolled`. |
 | R9 Staff authentication | Log in → `requiresTwoFactor` → wrong code ×5 → lockout. Wait for or unlock the lockout → correct code → tokens + cookie. **The same code again is rejected** (replay). One recovery code works once, then is rejected. | Challenges expire after 5 min (fake clock in the automated test; one real check). |
 | R10 Candidate sessions | Register and confirm 2 synthetic candidates. Sign in via prepare → direct login → hand-off establishment (no refresh token in any body; cookie set). Refresh via the cookie container rotates. **10 parallel refreshes → 1×200 + 9×409** and one active token in the DB. Replay of the consumed token after 11 s → **session revoked**, audit row, access token rejected within 30 s. Logout works. Password change revokes all sessions. | All assertions pass |
-| R11 Proxy gate and rate limit | Cookie endpoints: valid secret (simulated proxy) → accepted; no, wrong, duplicated or literal-`$VAR` secret → 403. Credential endpoints with a secret or `X-Vercel-Id` → 403. Forged `Forwarded`, `X-Forwarded-For`, `X-Real-IP`, `X-Vercel-*` on `login` → ignored (the 21st request from the TCP peer → 429). Garbage-token flood on `refresh` → the failure-budget warning is logged (rate-limited), nothing is blocked, and a valid refresh still succeeds (D-S6B-05). | C0 limit preserved per real TCP client |
+| R11 Proxy gate and rate limit | Cookie endpoints: valid secret (simulated proxy) → accepted; no, wrong, duplicated or literal-`$VAR` secret → 403. Credential endpoints with a secret or `X-Vercel-Id` → 403. IP limit: `login` with a distinct non-existent email per request (`ratelimit-<n>@example.invalid`) and forged `Forwarded`, `X-Forwarded-For`, `X-Real-IP`, `X-Vercel-*` → headers ignored, the 21st request from the TCP peer → 429 (D-S6B-17). Per-account limit: 11 `login` requests with the same email → 429 on the 11th (D-S6B-17). Garbage-token flood on `refresh` → the failure-budget warning is logged (rate-limited), nothing is blocked, and a valid refresh still succeeds (D-S6B-05). | C0 limit preserved per real TCP client |
 | R12 SPA end to end | `ng serve` with `proxy.conf.js` (forwards only the four auth routes and adds the secret from `WJ_PROXY_SECRET`, D-S6B-07). Manual checks: candidate login, reload (silent refresh), two tabs refreshing at once (Web Locks; no sign-out), admin login with TOTP, enrollment UI, Roles page read-only. | Owner-style manual checklist |
 | R13 Verification data | SuperAdmin creates a job. `05` (dry-run, then apply) attaches synthetic resumes (placeholder keys) to the 2 candidates. Both apply. Run `post-deploy-checks.ps1` (P02 edition) against `localhost`. | **All PASS**, including candidate → other application/CV **403** and upload **503** |
 | R14 Audit | Read-only query of `AuditLogs` | The expected actions are present. A secret/PII pattern scan of `Details` finds nothing. `UPDATE`/`DELETE` fail (trigger). |
@@ -552,7 +552,7 @@ The dev DB `WazzufJobsDB` and production are **never** touched.
 | S4 | Company membership, `ICompanyAccessService`, scoped repositories, two read endpoints. **Done 2026-11-01** (`docs/architecture/p02-s4-company-membership.md`; team-management handlers and last-owner guard implemented, not exposed until P04). | Isolation tests (332/332) |
 | S5 | Audit log + trigger + events on existing admin and auth actions. **Done 2026-11-01** (`docs/architecture/p02-s5-audit-log.md`; atomic privileged changes, keyed IP HMAC, `Security:DataKey` required outside Development). | Audit tests (375/375) |
 | S6a | Sessions, CAS rotation, reuse detection, session check, logout and session API (transport-neutral). **Done 2026-11-01** (`docs/architecture/p02-s6a-sessions.md`). Owner decision D-S6A-TRANSPORT: legacy login/refresh/revoke left unchanged until S6b; the rotation engine is not exposed yet. | Concurrency tests (SQL Server) (394/394) |
-| S6b-1 | **Backend transport** (D-S6B-00; issues #4–#10): decisions recorded (#4); proxy gate (`Proxy.Required` / `Proxy.NotAllowedHere`) and its config (D-S6B-06); CSRF and origin enforcement (D-S6B-14); browser-bound hand-off (`session/prepare`, `login` with `bindingHash`, `session`; D-S6B-03, -08, -13); cookie refresh and logout, legacy retirement (D-S6B-01, -02); rate-limit rework: IPv6 /64, per-token and per-account limiters, failure-budget warning (D-S6B-05); `ClockSkew` 30 s (D-S6B-11) | Proxy-gate, hand-off, header-forgery, rate-limit, cookie and CSRF tests |
+| S6b-1 | **Backend transport** (D-S6B-00; issues #4–#10): decisions recorded (#4); proxy gate (`Proxy.Required` / `Proxy.NotAllowedHere`) and its config (D-S6B-06); CSRF and origin enforcement (D-S6B-14, -18); browser-bound hand-off (`session/prepare`, `login` with `bindingHash`, `session`; D-S6B-03, -08, -13); cookie refresh and logout, legacy retirement (D-S6B-01, -02); rate-limit rework: IPv6 /64, per-token and per-account limiters, failure-budget warning (D-S6B-05, -17); `ClockSkew` 30 s (D-S6B-11) | Proxy-gate, hand-off, header-forgery, rate-limit, cookie and CSRF tests |
 | S6b-2 | **Frontend, `vercel.json`, dev proxy, browser E2E** (D-S6B-00; issues #11–#14): auth core with in-memory tokens and restore via refresh (D-S6B-10); interceptor (single-flight + Web Locks) and `BroadcastChannel` cross-tab sign-out (D-S6B-09); routes-only `vercel.json` (D-S6B-ROUTES, D-S6B-15) and `proxy.conf.js` (D-S6B-07); Playwright E2E (D-S6B-16) | Frontend specs; `vercel.json` validation; E2E (Chromium, Firefox). **S6b closes only when S6b-1 and S6b-2 are both merged** (D-S6B-00). |
 | S7 | Staff TOTP (+ encryption, recovery, reset, break-glass script) + frontend login step and enrollment | TOTP tests |
 | S8 | Super Admin bootstrap endpoint + tools + docs | Bootstrap tests incl. concurrency |
@@ -591,7 +591,8 @@ The dev DB `WazzufJobsDB` and production are **never** touched.
   - cross-applicant application, job and CV access 403;
   - no AI fields or storage URLs;
   - upload 503;
-  - rate limit 429 at request 21 on direct `login`;
+  - IP rate limit: 429 at request 21 on direct `login`, each request with a distinct non-existent email (`ratelimit-<n>@example.invalid`) so the per-account limiter is not what trips (D-S6B-17);
+  - per-account rate limit: 11 direct `login` requests with the same email → 429 on the 11th (D-S6B-17);
   - **two-network check**: right after network A is limited, a login from network B (for example a phone hotspot) gets 401, not 429. This proves per-client partitions.
   - forged `Forwarded`, `X-Forwarded-For`, `X-Real-IP` and `X-Vercel-*` sent directly to the API don't change the partition (still 429 for network A);
   - real Safari self-test where a device is available (VER-08 F3);
