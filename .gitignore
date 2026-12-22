@@ -385,3 +385,6 @@ wazzuf-jobs-frontend/node_modules/
 **/cloudinary-cv-manifest-*.csv
 **/cloudinary-spike-report-*.json
 **/assessment-results*.txt
+
+# Claude Code: personal settings (the shared rules are in .claude/settings.json)
+.claude/settings.local.json
