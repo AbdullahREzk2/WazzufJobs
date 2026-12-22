@@ -51,10 +51,17 @@ This file is the single source of truth for agent rules. `CLAUDE.md` imports it.
 ## Commands
 Backend (from the repo root; SDK per `global.json`):
 ```sh
+dotnet build SrcCode/WazzufJobs/WazzufJobs.sln
 # connection string of a local/throwaway SQL Server; without it the SQL tests are skipped locally
 export WAZZUF_TEST_SQLSERVER="Server=...;TrustServerCertificate=True"
 dotnet test SrcCode/WazzufJobs/WazzufJobs.sln
 # CI also sets WAZZUF_TEST_REQUIRE_SQLSERVER=1: an unreachable server fails the SQL tests instead of skipping them
+```
+Run locally (per `README.md` "Getting Started"). The API needs the owner's .NET User Secrets
+(`docs/runbooks/configuration-and-secrets.md`); agents never create, read or print them:
+```sh
+dotnet run --project SrcCode/WazzufJobs/WazzufJobs.API   # https://localhost:7154 (Swagger at /, health at /health)
+cd SrcCode/Frontend/wazzuf-jobs-frontend && npm start     # ng serve, http://localhost:4200
 ```
 Frontend (in `SrcCode/Frontend/wazzuf-jobs-frontend`, Node per `.nvmrc`):
 ```sh

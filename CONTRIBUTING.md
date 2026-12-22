@@ -4,6 +4,7 @@ This repository is developed in phases (C0, P01, P02, …). Each phase lives on 
 
 ## Roles
 - **Implementer:** works on one issue at a time, on its own branch, and opens the pull request.
+- **Reviewer:** a separate, read-only session that reviews a pull request against its issue, `AGENTS.md` and the security invariants, and gives a verdict of PASS, CONCERNS or FAIL with `file:line` evidence.
 - **Technical lead:** reviews every pull request.
 - **Owner:** approves gated actions and merges.
 
