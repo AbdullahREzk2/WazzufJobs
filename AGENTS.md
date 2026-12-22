@@ -81,7 +81,8 @@ npx ng test --watch=false
 ## Enforcement
 `.claude/settings.json` denies the most dangerous commands (merge, approve, force-push, pushes naming
 `master`/`phase/*`, `reset --hard`, `rebase`, `gh auth token`) and reads of secret files. These rules are
-**defence in depth**: pattern-based rules can be bypassed (for example `git -C . push origin HEAD:master`,
-`sh -c '...'`, or a script that opens a file itself). **Branch protection on GitHub is the real enforcement**
-(PR required, admins included, required CI checks, no force-push or deletion). Never try to work around either.
-Personal overrides belong in `.claude/settings.local.json`, which is gitignored and must not weaken these rules.
+**defence in depth**: pattern-based rules can be bypassed (for example `sh -c '...'`, a plain `git push` to a
+protected upstream, a git or gh alias, or a script that opens a file itself). **Branch protection on GitHub is the
+real enforcement** (PR required, admins included, required CI checks, no force-push or deletion). Never try to work
+around either. Changes to the rules take effect in a new session. Personal settings belong in
+`.claude/settings.local.json` (gitignored); a deny rule cannot be overridden from any scope.
