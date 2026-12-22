@@ -651,7 +651,7 @@ dotnet.exe build / dotnet.exe test   (InMemory + SqlServer throwaway DBs)
 dotnet-ef migrations has-pending-model-changes ; migrations script --idempotent (applied twice)
 dotnet list package --vulnerable --include-transitive ; secret scan of diff
 cmd.exe npx ng test --watch=false ; npx ng build --configuration production ; npm audit --omit=dev
-local end-to-end rehearsal (tools/p02/db/ 01→04, bootstrap, TOTP, 05, post-deploy-checks against localhost; then 90 rollback)
+local end-to-end rehearsal (tools/p02/db/ 01→04, bootstrap, TOTP, 05, post-deploy-checks against localhost; then 90 + 91 rollback per D-S6B-12)
 win-x86 package: reproducible ×2, no config/pdb, runtimeconfig net10.0, checksum
 ```
 
