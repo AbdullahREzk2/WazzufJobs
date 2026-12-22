@@ -89,7 +89,7 @@ The following amendments were proposed before the review. **A1 is rejected.** A2
   - CSRF protection that doesn't depend on SameSite alone (custom header → preflight → API CORS; `Origin` allowlist; refresh is POST-only).
 
 ## Correction: the probe configuration combines `routes` and `rewrites` (recorded 2026-12-22, #4)
-Vercel rejects `routes` combined with `rewrites`, `redirects`, `headers`, `cleanUrls` or `trailingSlash`. The probe's `tools/p02/ver-08-probe/site/vercel.json` combines `routes` (the three proxy routes) with a `rewrites` SPA catch-all, so it implies that the two can coexist. That implication is **corrected**: the probe configuration is not a template. The production `vercel.json` must be **routes-only**, with the SPA fallback expressed as routes too (I-13, #13) (D-S6B-ROUTES). The P1–P10 results above are not restated or reinterpreted by this note.
+**The evidence conflicts.** Vercel's documented error says `routes` cannot be combined with `rewrites`, `redirects`, `headers`, `cleanUrls` or `trailingSlash`. Yet the probe's `tools/p02/ver-08-probe/site/vercel.json` combines `routes` (the three proxy routes) with a `rewrites` SPA catch-all, and the probe passed P1. The probe configuration is therefore not a template. #13 resolves the conflict through the D-S6B-15 validation. The production `vercel.json` is **routes-only**, with the SPA fallback expressed as routes too, which is valid either way (I-13, #13) (D-S6B-ROUTES). The P1–P10 results above are not restated or reinterpreted by this note.
 
 ## Not adopted
 `X-Vercel-Proxy-Signature` / `-Ts` is present but undocumented for origin verification, so it is not relied on. The shared secret remains the trust anchor.
