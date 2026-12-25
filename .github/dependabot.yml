@@ -1,0 +1,43 @@
+# Dependabot version updates (#36). Weekly, minor and patch updates grouped per ecosystem, at most 5 open PRs each,
+# into the current phase branch. Major updates arrive as separate PRs so each can be reviewed on its own.
+# Dependabot reads this file from the default branch (master) only. Security updates ignore target-branch and
+# always target master.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /SrcCode/Frontend/wazzuf-jobs-frontend
+    target-branch: phase/02-domain-identity
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      npm-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: nuget
+    directory: /SrcCode/WazzufJobs
+    target-branch: phase/02-domain-identity
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      nuget-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: phase/02-domain-identity
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: ci
+    groups:
+      actions-minor-patch:
+        update-types: [minor, patch]
